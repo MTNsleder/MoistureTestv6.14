@@ -1,0 +1,84 @@
+// === Moisture Test Team Sync (v6.14) Google Apps Script ===
+// Deploy as Web App: "Anyone with the link" (or restricted if you prefer), GET & POST
+var DB = PropertiesService.getScriptProperties();
+
+function doGet(e){
+  var p = e.parameter || {};
+  var farm = p.farmId || '';
+  var secret = p.secret || '';
+  if(!farm) return ContentService.createTextOutput(JSON.stringify({ok:false,message:'farmId required'}));
+  var data = loadFarm(farm);
+  if(p.action==='getBins'){
+    return json({ok:true, bins: summarizeBins(data)});
+  }
+  if(p.action==='getBinsList'){
+    return json({ok:true, bins: (data.binList||['Wet Bin 1'])});
+  }
+  return json({ok:true, ping:true});
+}
+
+function doPost(e){
+  var body = e.postData && e.postData.contents ? JSON.parse(e.postData.contents) : {};
+  var farm = body.farmId || '';
+  var secret = body.secret || '';
+  if(!farm){ return json({ok:false,message:'farmId required'}); }
+  var data = loadFarm(farm);
+  var action = body.action;
+
+  if(action==='setBins'){
+    // Only allow if secret matches ownerSecret (first secret seen becomes owner if not set)
+    if(!data.ownerSecret){ data.ownerSecret = secret; }
+    if(secret !== data.ownerSecret){ return json({ok:false,message:'not owner'}); }
+    var list = body.bins || [];
+    if(!list.length){ list = ['Wet Bin 1']; }
+    data.binList = list;
+    // Ensure storage exists for each bin
+    if(!data.bins) data.bins = {};
+    var keep = {};
+    list.forEach(function(n){ keep[n]=true; if(!data.bins[n]) data.bins[n] = []; });
+    // Drop bins not in list
+    Object.keys(data.bins).forEach(function(n){ if(!keep[n]) delete data.bins[n]; });
+    saveFarm(farm, data);
+    return json({ok:true, message:'bins updated', bins:list});
+  }
+
+  if(action==='addSample'){
+    var bin = (body.bin || 'Wet Bin 1');
+    // Validate bin exists; if not, reject to keep canonical
+    if(data.binList && data.binList.indexOf(bin)===-1){
+      return json({ok:false,message:'unknown bin "'+bin+'"' });
+    }
+    if(!data.bins) data.bins = {};
+    if(!data.bins[bin]) data.bins[bin] = [];
+    var s = body.sample || {};
+    s.ts = s.ts || new Date().toISOString();
+    data.bins[bin].push(s);
+    saveFarm(farm, data);
+    return json({ok:true, message:'sample added'});
+  }
+
+  return json({ok:false,message:'unknown action'});
+}
+
+function summarizeBins(data){
+  var out = {};
+  var bins = data.bins || {};
+  Object.keys(bins).forEach(function(name){
+    var arr = bins[name];
+    var total = 0, sum = 0;
+    arr.forEach(function(r){ var bu=Number(r.bushels||0), m=Number(r.corrected||0); total += bu; sum += bu*m; });
+    out[name] = { total: Math.round(total), avg: total? (sum/total) : 0 };
+  });
+  return out;
+}
+
+function loadFarm(farm){
+  var s = DB.getProperty('farm:'+farm);
+  return s ? JSON.parse(s) : { binList:['Wet Bin 1'], bins:{'Wet Bin 1':[]} };
+}
+function saveFarm(farm, data){
+  DB.setProperty('farm:'+farm, JSON.stringify(data));
+}
+function json(obj){
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
